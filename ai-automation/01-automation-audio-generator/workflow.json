@@ -1,0 +1,384 @@
+{
+  "name": "Automation audio generator",
+  "nodes": [
+    {
+      "id": "n1",
+      "name": "One click",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "n3",
+      "name": "CONFIG",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// Fill in these three values\nreturn [{ json: {\n  geminiKey: 'ISI_API_KEY_GEMINI',\n  botToken: 'ISI_TOKEN_BOT_TELEGRAM',\n  chatId: 'ISI_CHAT_ID_KAMU',\n  jumlahSekaliKlik: 3,\n  voice: 'Charon',\n  manual: $('One click').isExecuted\n}}];"
+      }
+    },
+    {
+      "id": "n4",
+      "name": "Setting audio",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.manual }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "n5",
+      "name": "Queue",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const n = $('CONFIG').first().json.jumlahSekaliKlik;\nreturn Array.from({ length: n }, (_, i) => ({ json: { nomor: i + 1, topik: '' } }));"
+      }
+    },
+    {
+      "id": "n10",
+      "name": "Looping",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1540,
+        100
+      ],
+      "parameters": {
+        "options": {}
+      }
+    },
+    {
+      "id": "n11",
+      "name": "System Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        220
+      ],
+      "parameters": {
+        "jsCode": "const store = $getWorkflowStaticData('global');\nstore.riwayat = store.riwayat || [];\nconst bidang = ['household appliances','vehicles and engines','electronics','the human body','nature and weather','computers and internet','industry and manufacturing','space technology'];\nconst acak = bidang[Math.floor(Math.random() * bidang.length)];\nconst minta = $input.first().json.topik;\nconst tugas = minta\n  ? `Topic requested by the user: \"${minta}\".`\n  : `Pick one fresh, concrete topic from the field \"${acak}\". Do NOT reuse any of these: ${store.riwayat.join('; ') || 'none'}.`;\nconst prompt = `You write narration for short \"how it works\" animated videos. ${tugas}\nWrite exactly ONE paragraph in plain spoken English, 70-100 words, with a one-sentence hook followed by the mechanism in cause-and-effect order. Be factually accurate. No markdown, no emojis.\nReturn JSON: {\"topic\": string, \"narration\": string}`;\nreturn [{ json: { body: {\n  contents: [{ parts: [{ text: prompt }] }],\n  generationConfig: { responseMimeType: 'application/json', temperature: 1 }\n}}}];"
+      }
+    },
+    {
+      "id": "n12",
+      "name": "Script Writing",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        220
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-goog-api-key",
+              "value": "={{ $('CONFIG').first().json.geminiKey }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "n13",
+      "name": "Take the script",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        220
+      ],
+      "parameters": {
+        "jsCode": "const parts = $input.first().json.candidates?.[0]?.content?.parts || [];\nconst teks = parts.filter(p => !p.thought).map(p => p.text || '').join('').replace(/```json|```/g, '').trim();\nconst { topic, narration } = JSON.parse(teks);\nif (!topic || !narration) throw new Error('Naskah kosong');\nconst store = $getWorkflowStaticData('global');\nstore.riwayat = [...(store.riwayat || []), topic].slice(-100);\nreturn [{ json: { topic, narration, body: {\n  contents: [{ role: 'user', parts: [{ text: narration }] }],\n  generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { voice: $('CONFIG').first().json.voice } } }\n}}}];"
+      }
+    },
+    {
+      "id": "n14",
+      "name": "Text to speech processing",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2420,
+        220
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts:generateContent",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-goog-api-key",
+              "value": "={{ $('CONFIG').first().json.geminiKey }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "n15",
+      "name": "Change format to WAV",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        220
+      ],
+      "parameters": {
+        "jsCode": "const b64 = $input.first().json.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;\nif (!b64) throw new Error('TTS tidak mengembalikan audio');\nconst { topic, narration } = $('Take the script').first().json;\nconst nama = topic.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 50) + '.wav';\nreturn [{\n  json: { caption: `${topic}\\n\\n${narration}`.slice(0, 1024) },\n  binary: { data: await this.helpers.prepareBinaryData(Buffer.from(b64, 'base64'), nama, 'audio/wav') }\n}];"
+      }
+    },
+    {
+      "id": "n16",
+      "name": "Send to telegram",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2860,
+        220
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=https://api.telegram.org/bot{{ $('CONFIG').first().json.botToken }}/sendDocument",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "chat_id",
+              "value": "={{ $('CONFIG').first().json.chatId }}"
+            },
+            {
+              "name": "caption",
+              "value": "={{ $json.caption }}"
+            },
+            {
+              "parameterType": "formBinaryData",
+              "name": "document",
+              "inputDataFieldName": "data"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "id": "n17",
+      "name": "Wait 30s to avoid spamming",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        3080,
+        220
+      ],
+      "parameters": {
+        "amount": 30,
+        "unit": "seconds"
+      },
+      "webhookId": "a1b2c3d4-how-it-works"
+    }
+  ],
+  "connections": {
+    "One click": {
+      "main": [
+        [
+          {
+            "node": "CONFIG",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "CONFIG": {
+      "main": [
+        [
+          {
+            "node": "Setting audio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Setting audio": {
+      "main": [
+        [
+          {
+            "node": "Queue",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Queue": {
+      "main": [
+        [
+          {
+            "node": "Looping",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Looping": {
+      "main": [
+        [],
+        [
+          {
+            "node": "System Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "System Prompt": {
+      "main": [
+        [
+          {
+            "node": "Script Writing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Script Writing": {
+      "main": [
+        [
+          {
+            "node": "Take the script",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Take the script": {
+      "main": [
+        [
+          {
+            "node": "Text to speech processing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Text to speech processing": {
+      "main": [
+        [
+          {
+            "node": "Change format to WAV",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Change format to WAV": {
+      "main": [
+        [
+          {
+            "node": "Send to telegram",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send to telegram": {
+      "main": [
+        [
+          {
+            "node": "Wait 30s to avoid spamming",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 30s to avoid spamming": {
+      "main": [
+        [
+          {
+            "node": "Looping",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
